@@ -1,4 +1,7 @@
 # <a id='history'>版本歷史</a>
+* PWA 11.1.2:
+  * [更新] "取得 CBETA API Key 網址" 至正式版。
+
 * PWA 11.1.1:
   * [更新] CBETA API 連線失敗訊息。
 
