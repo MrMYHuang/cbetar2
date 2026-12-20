@@ -25,6 +25,48 @@ export interface RouteComponentProps<Params extends { [K in keyof Params]?: stri
   match: RouteMatch<Params>;
 }
 
+interface RouteErrorBoundaryProps {
+  resetKey: string;
+  children: React.ReactNode;
+}
+
+interface RouteErrorBoundaryState {
+  hasError: boolean;
+}
+
+class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  state: RouteErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): RouteErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: RouteErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    console.error('Route loading failed:', error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: '2rem', textAlign: 'center' }}>
+          <p>頁面載入失敗，請重新整理。</p>
+          <button type="button" onClick={() => window.location.reload()}>
+            重新整理
+          </button>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 export function RouteAdapter({ component: C, params }: {
   component: React.ComponentType<any>;
   // Extra params, e.g. a constant route type replacing v5 regex-constrained params.
@@ -50,8 +92,10 @@ export function RouteAdapter({ component: C, params }: {
   const match = { params: { tab: url.split('/')[1], ...routeParams, ...params }, url, path: url, isExact: true };
 
   return (
-    <React.Suspense fallback={null}>
-      <C history={history} location={location} match={match} />
-    </React.Suspense>
+    <RouteErrorBoundary resetKey={location.pathname}>
+      <React.Suspense fallback={null}>
+        <C history={history} location={location} match={match} />
+      </React.Suspense>
+    </RouteErrorBoundary>
   );
 }

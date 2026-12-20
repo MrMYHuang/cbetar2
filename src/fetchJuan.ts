@@ -4,18 +4,18 @@ import { Bookmark } from './models/Bookmark';
 import { fetchJuan as fetchJuanFromOfflineDb } from './CbetaOfflineDb';
 import IndexedDbFuncs, { juanCacheStore } from "./IndexedDbFuncs";
 import { CbetaDbMode } from "./models/Settings";
-import { JuanCache, JuanCacheEntry } from "./utils/juanCache";
+import { JuanCache, JuanCacheEntry, JuanCacheLruIndex } from "./utils/juanCache";
 
 const onlineJuanCache = new JuanCache<Work>({
   persistence: {
     get: async (key: string) => {
       try {
-        return await IndexedDbFuncs.getFile<JuanCacheEntry<Work>>(key, juanCacheStore);
+        return await IndexedDbFuncs.getFile<JuanCacheEntry<Work> | JuanCacheLruIndex>(key, juanCacheStore);
       } catch {
         return null;
       }
     },
-    set: (key: string, entry: JuanCacheEntry<Work>) =>
+    set: (key: string, entry: JuanCacheEntry<Work> | JuanCacheLruIndex) =>
       IndexedDbFuncs.saveFile(key, entry, juanCacheStore),
     delete: (key: string) => IndexedDbFuncs.removeFile(key, juanCacheStore),
     getAllKeys: async () => (await IndexedDbFuncs.getAllKeys(juanCacheStore)).map(String),

@@ -128,8 +128,7 @@ class _SettingsPage extends React.Component<PageProps, StateProps> {
       const work = bookmarkWithHtml.work!;
       const res = await fetchJuan(work.work, `${work.juan}`, null, true);
       const fileName = Globals.getFileName(work.work, `${work.juan}`);
-      let newWork = res.workInfo;
-      newWork.juan = work.juan;
+      const newWork = { ...res.workInfo, juan: work.juan };
       // Update HTML.
       if (this.props.settings.cbetaOfflineDbMode === CbetaDbMode.Online) {
         IndexedDbFuncs.saveFile(fileName, res.htmlStr);

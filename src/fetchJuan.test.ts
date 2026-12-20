@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 const requireFromHere = createRequire(import.meta.url);
 const {
   JuanCache,
+  JUAN_CACHE_LRU_INDEX_KEY,
   MAX_CACHED_JUANS,
   MAX_MEMORY_JUANS,
 } = requireFromHere('./utils/juanCache.ts') as typeof import('./utils/juanCache');
@@ -23,28 +24,74 @@ interface TestEntry {
   lastAccessed: number;
 }
 
+type TestStoreValue = TestEntry | Record<string, number>;
+
 function makeWork(work: string, juan: number, title = `Title ${work}-${juan}`): TestWork {
   return { title, juan, juan_list: String(juan), work, vol: 'T01' };
 }
 
 function createFakePersistence() {
-  const store = new Map<string, TestEntry>();
+  const store = new Map<string, TestStoreValue>();
   let getCalls = 0;
+  let payloadGetCalls = 0;
+  let metaGetCalls = 0;
   let setCalls = 0;
+  let payloadSetCalls = 0;
+  let metaSetCalls = 0;
   let deleteCalls = 0;
+  let payloadGetKeys: string[] = [];
 
   return {
     store,
+    payloadKeys() {
+      return Array.from(store.keys()).filter((k) => k !== JUAN_CACHE_LRU_INDEX_KEY);
+    },
+    getEntry(key: string): TestEntry | undefined {
+      return store.get(key) as TestEntry | undefined;
+    },
+    getMeta(): Record<string, number> | undefined {
+      return store.get(JUAN_CACHE_LRU_INDEX_KEY) as Record<string, number> | undefined;
+    },
+    resetCounts() {
+      getCalls = 0;
+      payloadGetCalls = 0;
+      metaGetCalls = 0;
+      setCalls = 0;
+      payloadSetCalls = 0;
+      metaSetCalls = 0;
+      deleteCalls = 0;
+      payloadGetKeys = [];
+    },
     get stats() {
-      return { getCalls, setCalls, deleteCalls };
+      return {
+        getCalls,
+        payloadGetCalls,
+        metaGetCalls,
+        setCalls,
+        payloadSetCalls,
+        metaSetCalls,
+        deleteCalls,
+        payloadGetKeys: [...payloadGetKeys],
+      };
     },
     persistence: {
       async get(key: string) {
         getCalls += 1;
+        if (key === JUAN_CACHE_LRU_INDEX_KEY) {
+          metaGetCalls += 1;
+        } else {
+          payloadGetCalls += 1;
+          payloadGetKeys.push(key);
+        }
         return store.get(key) ?? null;
       },
-      async set(key: string, entry: TestEntry) {
+      async set(key: string, entry: TestStoreValue) {
         setCalls += 1;
+        if (key === JUAN_CACHE_LRU_INDEX_KEY) {
+          metaSetCalls += 1;
+        } else {
+          payloadSetCalls += 1;
+        }
         store.set(key, entry);
       },
       async delete(key: string) {
@@ -78,11 +125,11 @@ describe('JuanCache', () => {
 
     assert.equal(networkCalls, 1);
     assert.deepEqual(second, first);
-    assert.equal(fake.stats.getCalls, 1);
-    assert.equal(fake.store.size, 1);
+    assert.equal(fake.stats.payloadGetCalls, 1);
+    assert.equal(fake.payloadKeys().length, 1);
   });
 
-  it('reads from persistent cache in a fresh instance without calling network and updates lastAccessed', async () => {
+  it('reads from persistent cache in a fresh instance without calling network and updates only the LRU metadata index', async () => {
     const fake = createFakePersistence();
     let clock = 1000;
     const cacheA = new JuanCache<TestWork>({ persistence: fake.persistence, now: () => clock });
@@ -93,8 +140,10 @@ describe('JuanCache', () => {
     };
     await cacheA.fetch('T0001_juan1.html', { update: false, fetcher: async () => expected });
     await cacheA.flush();
-    const initialAccessed = fake.store.get('T0001_juan1.html')!.lastAccessed;
+    const initialAccessed = fake.getMeta()!['T0001_juan1.html'];
+    const initialEntryAccessed = fake.getEntry('T0001_juan1.html')!.lastAccessed;
 
+    fake.resetCounts();
     clock = 5000;
     const cacheB = new JuanCache<TestWork>({ persistence: fake.persistence, now: () => clock });
     let networkCalls = 0;
@@ -109,7 +158,10 @@ describe('JuanCache', () => {
 
     assert.equal(networkCalls, 0);
     assert.deepEqual(fromDb, expected);
-    assert.ok(fake.store.get('T0001_juan1.html')!.lastAccessed > initialAccessed);
+    assert.equal(fake.stats.payloadSetCalls, 0);
+    assert.equal(fake.stats.metaSetCalls, 1);
+    assert.ok(fake.getMeta()!['T0001_juan1.html'] > initialAccessed);
+    assert.equal(fake.getEntry('T0001_juan1.html')!.lastAccessed, initialEntryAccessed);
   });
 
   it('bypasses both memory and persistent caches when update=true and refreshes the cached entry', async () => {
@@ -164,7 +216,8 @@ describe('JuanCache', () => {
     }
     await cache.flush();
 
-    assert.equal(fake.store.size, MAX_CACHED_JUANS);
+    assert.equal(fake.payloadKeys().length, MAX_CACHED_JUANS);
+    assert.equal(Object.keys(fake.getMeta()!).length, MAX_CACHED_JUANS);
     assert.equal(fake.store.has('T0001_juan1.html'), false);
     assert.equal(fake.store.has('T0001_juan2.html'), true);
     assert.equal(fake.store.has('T0001_juan51.html'), true);
@@ -204,10 +257,78 @@ describe('JuanCache', () => {
     });
     await cache.flush();
 
-    assert.equal(fake.store.size, MAX_CACHED_JUANS);
+    assert.equal(fake.payloadKeys().length, MAX_CACHED_JUANS);
+    assert.equal(Object.keys(fake.getMeta()!).length, MAX_CACHED_JUANS);
     assert.equal(fake.store.has('T0001_juan1.html'), true);
     assert.equal(fake.store.has('T0001_juan2.html'), false);
     assert.equal(fake.store.has('T0001_juan51.html'), true);
+  });
+
+  it('performs 0 cached juan payload reads during eviction of the 51st entry (including legacy stores without index)', async () => {
+    const fake = createFakePersistence();
+    const cache = new JuanCache<TestWork>({ persistence: fake.persistence });
+
+    for (let i = 1; i <= 50; i++) {
+      await cache.fetch(`T0001_juan${i}.html`, {
+        update: false,
+        fetcher: async () => ({
+          htmlStr: `<div>juan ${i}</div>`,
+          workInfo: makeWork('T0001', i),
+        }),
+      });
+    }
+    await cache.flush();
+
+    // Evicting on update=true performs literally 0 payload persistence.get() reads.
+    fake.resetCounts();
+    await cache.fetch('T0001_juan51.html', {
+      update: true,
+      fetcher: async () => ({
+        htmlStr: '<div>juan 51</div>',
+        workInfo: makeWork('T0001', 51),
+      }),
+    });
+    await cache.flush();
+
+    assert.deepEqual(fake.stats.payloadGetKeys, []);
+    assert.equal(fake.stats.metaGetCalls, 1);
+    assert.equal(fake.payloadKeys().length, MAX_CACHED_JUANS);
+    assert.equal(fake.store.has('T0001_juan1.html'), false);
+    assert.equal(fake.store.has('T0001_juan51.html'), true);
+
+    // Non-update insert of #52 reads only the miss key itself, never any of the 50 cached payloads.
+    fake.resetCounts();
+    await cache.fetch('T0001_juan52.html', {
+      update: false,
+      fetcher: async () => ({
+        htmlStr: '<div>juan 52</div>',
+        workInfo: makeWork('T0001', 52),
+      }),
+    });
+    await cache.flush();
+
+    assert.deepEqual(fake.stats.payloadGetKeys, ['T0001_juan52.html']);
+    assert.equal(fake.stats.metaGetCalls, 1);
+    assert.equal(fake.payloadKeys().length, MAX_CACHED_JUANS);
+    assert.equal(fake.store.has('T0001_juan2.html'), false);
+    assert.equal(fake.store.has('T0001_juan52.html'), true);
+
+    // Legacy store without metadata index also reconciles via getAllKeys() with 0 payload reads.
+    fake.store.delete(JUAN_CACHE_LRU_INDEX_KEY);
+    fake.resetCounts();
+    await cache.fetch('T0001_juan53.html', {
+      update: true,
+      fetcher: async () => ({
+        htmlStr: '<div>juan 53</div>',
+        workInfo: makeWork('T0001', 53),
+      }),
+    });
+    await cache.flush();
+
+    assert.deepEqual(fake.stats.payloadGetKeys, []);
+    assert.equal(fake.payloadKeys().length, MAX_CACHED_JUANS);
+    assert.equal(Object.keys(fake.getMeta()!).length, MAX_CACHED_JUANS);
+    assert.equal(fake.store.has('T0001_juan53.html'), true);
   });
 
   it('caps in-memory LRU map at MAX_MEMORY_JUANS = 10 and refreshes recency on hit', async () => {
@@ -314,6 +435,6 @@ describe('JuanCache', () => {
       },
     });
     assert.deepEqual(after, freshData);
-    assert.equal(fake.store.get('T0001_juan1.html')!.htmlStr, '<div>fresh</div>');
+    assert.equal(fake.getEntry('T0001_juan1.html')!.htmlStr, '<div>fresh</div>');
   });
 });

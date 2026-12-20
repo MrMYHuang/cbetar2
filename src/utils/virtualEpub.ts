@@ -73,10 +73,16 @@ export function buildVirtualEpub(params: {
     '</package>',
   ].join('\n');
 
+  // Strip empty lines to match nodepub's section HTML emitter.
+  const normalizedBody = htmlBody
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .join('\n');
+
   const s1Xhtml = [
     "<html xmlns='http://www.w3.org/1999/xhtml'>",
     "  <head profile='http://dublincore.org/documents/dcmi-terms/'>",
-    "    <meta http-equiv='Content-Type' content='text/html;' />",
+    "    <meta http-equiv='Content-Type' content='text/html; charset=utf-8' />",
     `    <title>${escapedTitle}</title>`,
     `    <meta name='dc.relation.ispartof' content='${escapedId}' />`,
     `    <style type='text/css'>${css}</style>`,
@@ -84,7 +90,7 @@ export function buildVirtualEpub(params: {
     '  <body>',
     "    <div id='s1'></div>",
     '    <div>',
-    htmlBody,
+    ...(normalizedBody ? [normalizedBody] : []),
     '</div>',
     '  </body>',
     '</html>',

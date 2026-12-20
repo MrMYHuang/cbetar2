@@ -426,11 +426,10 @@ export class _EPubView extends React.Component<PageProps, State> {
         selectedText: selectedText,
         epubcfi: this.epubcfiFromSelectedString,
         fileName: this.props.settings.cbetaOfflineDbMode !== CbetaDbMode.Online ? null : this.htmlFile || `${this.props.match.params.path}_juan${this.props.match.params.juan}.html`,
-        work: Object.assign(this.state.workInfo, {
+        work: Object.assign({}, this.state.workInfo, {
           title: this.htmlFile ? this.htmlTitle : this.state.workInfo.title,
           juan: this.props.match.params.juan,
-        }
-        ),
+        }),
       } as Bookmark,
     });
     this.setState({ showToast: true, toastMessage: '書籤新增成功！' });
@@ -708,7 +707,7 @@ export class _EPubView extends React.Component<PageProps, State> {
       this.book = ePub(opfUrl, {
         openAs: 'opf',
         replacements: 'none',
-        requestMethod: requestMethod as any,
+        requestMethod,
       });
 
       const useSrcFromSw = process.env.NODE_ENV === 'production' && this.props.settings.cbetaOfflineDbMode !== CbetaDbMode.Online;

@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const requireFromHere = createRequire(import.meta.url);
-const { DOMParser: XmlDOMParser } = requireFromHere('epubjs-myh/node_modules/@xmldom/xmldom') as {
-  DOMParser: typeof DOMParser;
-};
+let XmlDOMParser: typeof DOMParser;
+try {
+  XmlDOMParser = requireFromHere('@xmldom/xmldom').DOMParser;
+} catch {
+  XmlDOMParser = requireFromHere('epubjs-myh/node_modules/@xmldom/xmldom').DOMParser;
+}
+const EpubCFI = requireFromHere('epubjs-myh/lib/epubcfi.js').default;
 const Packaging = requireFromHere('epubjs-myh/lib/packaging.js').default;
 const Spine = requireFromHere('epubjs-myh/lib/spine.js').default;
 const { buildVirtualEpub, transformRtlStyles } = requireFromHere('./virtualEpub.ts') as typeof import('./virtualEpub');
@@ -149,6 +153,12 @@ describe('buildVirtualEpub', () => {
 
       const headEl = htmlChildren[0];
       const headChildren = getElementChildren(headEl);
+      const contentTypeMeta = headChildren.find(
+        (el) => el.localName === 'meta' && el.getAttribute('http-equiv') === 'Content-Type'
+      );
+      assert.ok(contentTypeMeta, 'Expected Content-Type meta in <head>');
+      assert.equal(contentTypeMeta.getAttribute('content'), 'text/html; charset=utf-8');
+
       const isPartOfMeta = headChildren.find(
         (el) => el.localName === 'meta' && el.getAttribute('name') === 'dc.relation.ispartof'
       );
@@ -243,6 +253,62 @@ describe('buildVirtualEpub', () => {
     assert.ok(rendered.includes(htmlBody));
     assert.ok(rendered.includes(css));
     assert.equal(section.document, undefined);
+  });
+
+  it('strips empty lines to match nodepub section output', async () => {
+    const htmlBody = '<div>\n\n<div id="body">\n\n<p>如是我聞</p>\n\n</div>\n</div>\n';
+    const { requestMethod } = buildVirtualEpub({
+      title: 'Empty Line Test',
+      htmlBody,
+      css: '',
+    });
+
+    const { rawXhtml } = (await requestMethod('OEBPF/content/s1.xhtml')) as { rawXhtml: string };
+    assert.ok(rawXhtml.includes('    <div>\n<div>\n<div id="body">\n<p>如是我聞</p>\n</div>\n</div>\n</div>'));
+  });
+
+  it('resolves Online epubcfi(/6/6[s1]!/4/4/2/6[body]/6,/1:0,/1:1) via EpubCFI.toRange(doc)', async () => {
+    const htmlBody = '<div><div>meta1</div><div>meta2</div><div id="body"><div></div><div></div><p>No. 1 長阿含經</p></div></div>';
+    const { requestMethod } = buildVirtualEpub({
+      title: 'Online CFI Test',
+      htmlBody,
+      css: '',
+    });
+
+    const { rawXhtml } = (await requestMethod('OEBPF/content/s1.xhtml')) as { rawXhtml: string };
+    const doc = new XmlDOMParser().parseFromString(rawXhtml, 'text/xml');
+    const cfi = new EpubCFI('epubcfi(/6/6[s1]!/4/4/2/6[body]/6,/1:0,/1:1)');
+    const range = cfi.toRange(doc);
+
+    assert.ok(range, 'Expected non-null range for Online CFI');
+    assert.equal(range.startContainer.nodeType, 3);
+    assert.equal(range.startContainer.nodeValue, 'No. 1 長阿含經');
+    assert.equal(range.startOffset, 0);
+    assert.equal(range.endContainer, range.startContainer);
+    assert.equal(range.endOffset, 1);
+    assert.equal(range.startContainer.nodeValue.slice(range.startOffset, range.endOffset), 'N');
+  });
+
+  it('resolves Offline epubcfi(/6/6[s1]!/4/4/2/4[body]/6/2,/1:0,/1:1) via EpubCFI.toRange(doc)', async () => {
+    const htmlBody = '<div><div>meta</div><div id="body"><div></div><div></div><div><span class="t">No. 1 長阿含經</span></div></div></div>';
+    const { requestMethod } = buildVirtualEpub({
+      title: 'Offline CFI Test',
+      htmlBody,
+      css: '',
+    });
+
+    const { rawXhtml } = (await requestMethod('OEBPF/content/s1.xhtml')) as { rawXhtml: string };
+    const doc = new XmlDOMParser().parseFromString(rawXhtml, 'text/xml');
+    const cfi = new EpubCFI('epubcfi(/6/6[s1]!/4/4/2/4[body]/6/2,/1:0,/1:1)');
+    const range = cfi.toRange(doc);
+
+    assert.ok(range, 'Expected non-null range for Offline CFI');
+    assert.equal(range.startContainer.nodeType, 3);
+    assert.equal(range.startContainer.nodeValue, 'No. 1 長阿含經');
+    assert.equal(range.startOffset, 0);
+    assert.equal(range.endContainer, range.startContainer);
+    assert.equal(range.endOffset, 1);
+    assert.equal(range.startContainer.nodeValue.slice(range.startOffset, range.endOffset), 'N');
   });
 });
 

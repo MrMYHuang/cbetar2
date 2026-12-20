@@ -38,9 +38,18 @@ async function open() {
       return;
     }
 
+    const attachVersionChangeHandler = (database: IDBDatabase) => {
+      database.onversionchange = () => {
+        database.close();
+        dbIsReady = false;
+        openPromise = null;
+      };
+    };
+
     // Init store in indexedDB if necessary.
     dbOpenReq.onupgradeneeded = async (ev: IDBVersionChangeEvent) => {
       db = (ev.target as any).result as IDBDatabase;
+      attachVersionChangeHandler(db);
 
       let objectStore: IDBObjectStore | undefined;
       for (let i = 0; i < storeNames.length; i++) {
@@ -72,11 +81,17 @@ async function open() {
 
     dbOpenReq.onsuccess = (ev: Event) => {
       db = (ev.target as any).result as IDBDatabase;
+      attachVersionChangeHandler(db);
       if (db.version === version) {
         dbIsReady = true;
       }
       ok();
       console.log(`IndexedDB opened successfully.`);
+    };
+
+    dbOpenReq.onblocked = () => {
+      openPromise = null;
+      fail('IndexedDB open blocked by another connection.');
     };
 
     dbOpenReq.onerror = (ev: Event) => {
