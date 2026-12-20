@@ -18,6 +18,17 @@ import fetchJuan from '../fetchJuan';
 import { CbetaDbMode, Settings, UiMode } from '../models/Settings';
 import VirtualHtml from '../models/VirtualHtml';
 import { buildVirtualEpub, transformRtlStyles } from '../utils/virtualEpub';
+import {
+  VisibleTextIndex,
+  PageCharRange,
+  createEmptyVisibleTextIndex,
+  buildVisibleTextIndex,
+  ensureAllTexts,
+  charIndexToNodeOffset,
+  lookupVisibleCharIndex,
+  sliceVisibleTexts,
+  computePageCharRange,
+} from '../utils/visibleTextIndex';
 import swiped from 'swiped-events-myh/src/add';
 
 // Load TW-Kai font in iframe.
@@ -47,13 +58,6 @@ function doubleClicksEvents(callback: Function) {
     clicksInInterval = 0;
     callback();
   }
-}
-
-interface VisibleChar {
-  node: Node;
-  offset: number;
-  page: number;
-  char: string;
 }
 
 interface Props {
@@ -218,6 +222,7 @@ export class _EPubView extends React.Component<PageProps, State> {
     }
     this.book = null;
     this.rendition = null;
+    this.resetVisibleTextIndex();
   }
 
   get workJuanId() {
@@ -247,6 +252,9 @@ export class _EPubView extends React.Component<PageProps, State> {
       });
     } else if (this.bookSettingsChanged) {
       this.bookSettingsChanged = false;
+      if (this.savedPageIndex === this.state.currentPage) {
+        this.ensurePageStartEpubcfi(this.savedPageIndex);
+      }
       this.html2Epub().catch(error => {
         console.error(error);
       });
@@ -281,10 +289,12 @@ export class _EPubView extends React.Component<PageProps, State> {
       this.bookmarkEpubcfi = newBookmarkEpubcfi;
       this.pageStartEpubcfies = [];
       this.isPageSearched = [];
+      this.pageCharRanges = [];
       this.bookmarkEpubcfiUpdated = true;
     }
 
     if (this.props.tmpSettings.fullScreen !== prevProps.tmpSettings.fullScreen) {
+      this.ensurePageStartEpubcfi(this.state.currentPage);
       let waitFullscreenSwitching = new Promise<void>((ok) => { ok(); });
       if (!isPlatform('ios')) {
         if (this.props.tmpSettings.fullScreen) {
@@ -311,6 +321,7 @@ export class _EPubView extends React.Component<PageProps, State> {
       this.oldWorkJuanId = this.workJuanId;
       this.savedPageIndex = 1;
       this.pageStartEpubcfies = [];
+      this.resetVisibleTextIndex();
       this.fetchNewData = true;
       // Reduce the redundant book update.
       this.bookSettingsChanged = true;
@@ -336,6 +347,7 @@ export class _EPubView extends React.Component<PageProps, State> {
   savedPageIndex = 1;
   ionViewLeave = false;
   ionViewWillLeave() {
+    this.ensurePageStartEpubcfi(this.state.currentPage);
     this.ionViewLeave = true;
     this.savedPageIndex = this.state.currentPage;
     this.setState({ currentPage: 1, showSearchTextToast: false });
@@ -353,7 +365,7 @@ export class _EPubView extends React.Component<PageProps, State> {
     this.resetTextToSpeech();
     this.book?.destroy();
     this.book = null;
-    this.isPageSearched = [];
+    this.resetVisibleTextIndex();
   }
 
   get fileName() {
@@ -470,7 +482,6 @@ export class _EPubView extends React.Component<PageProps, State> {
       this.rendition?.prev(n);
       return new Promise<void>((ok) => {
         this.setState({ currentPage: newPage }, () => {
-          this.findTextsInPage(newPage);
           ok();
         });
       });
@@ -483,7 +494,6 @@ export class _EPubView extends React.Component<PageProps, State> {
       this.rendition?.next(n);
       return new Promise<void>((ok) => {
         this.setState({ currentPage: newPage }, () => {
-          this.findTextsInPage(newPage);
           ok();
         });
       });
@@ -792,10 +802,11 @@ export class _EPubView extends React.Component<PageProps, State> {
       const pagestoSkipCoverToc = 2;
       // Jump to epubcfi or the content pages.
       if (this.props.paginated) {
-        await this.moveToEpubcfi(this.epubcfi);
+        const initialEpubcfi = this.epubcfi;
+        this.pageStartEpubcfies = [];
+        await this.moveToEpubcfi(initialEpubcfi);
         await this.updatePageInfos();
         await renderedPromise;
-        this.findTextsInPage(this.state.currentPage);
       } else {
         await this.rendition.display(pagestoSkipCoverToc);
       }
@@ -862,7 +873,7 @@ export class _EPubView extends React.Component<PageProps, State> {
       ePubIframeWindow2.document.onpointerdown = () => {
         this.doubleClicksToggleFullScreen();
       }
-      this.findVisibleTexts();
+      this.resetVisibleTextIndex();
       ePubIframeWindow.isInit = true;
 
       /*
@@ -937,10 +948,10 @@ export class _EPubView extends React.Component<PageProps, State> {
   }
 
   visibleCharToRange(index: number) {
-    const visibleChar = this.visibleChars[index];
+    const { node, offset } = charIndexToNodeOffset(this.visibleTextIndex, index);
     const r = new Range();
-    r.setStart(visibleChar.node, visibleChar.offset);
-    r.setEnd(visibleChar.node, visibleChar.offset + 1);
+    r.setStart(node, offset);
+    r.setEnd(node, offset + 1);
     return r;
   }
 
@@ -957,8 +968,8 @@ export class _EPubView extends React.Component<PageProps, State> {
     const checkpointIndex = leftSearchIndex + Math.floor((rightSearchIndex - leftSearchIndex) / 2);
     if (checkpointIndex === 0) {
       return 0;
-    } else if (checkpointIndex === this.visibleChars.length - 1) {
-      return this.visibleChars.length - 1;
+    } else if (checkpointIndex === this.totalVisibleChars - 1) {
+      return this.totalVisibleChars - 1;
     }
 
     const checkpointRange0 = this.visibleCharToRange(checkpointIndex);
@@ -995,44 +1006,33 @@ export class _EPubView extends React.Component<PageProps, State> {
   pageWidth = 0;
   pagesWidth = 0;
   pageStartEpubcfies: string[] = [];
-  findTextsInPage(n: number) {
+  findTextsInPage(n: number, returnText: boolean = true) {
     const timeStart = new Date();
+    this.ensureVisibleTextsIndexed();
     // Zero-based index n.
     const nZ = n - 1;
+    let range = this.pageCharRanges[nZ] || null;
     if (!this.isPageSearched[nZ]) {
-      const pageStartOffset = this.pageWidth * (n - 1);
-      const pageEndOffset = this.pageWidth * n;
-      let pageStartCharIndex = 0;
-      if (n !== 1) {
-        // Reuse the searched boundary if available.
-        if (this.isPageSearched[nZ - 1]) {
-          pageStartCharIndex = (this.visibleChars.length - 1) - this.visibleChars.slice().reverse().findIndex((vc) => vc.page === (n - 1)) + 1;
-        } else {
-          pageStartCharIndex = this.findBinBoundaryVisibleCharIndex(pageStartOffset, 0, this.visibleChars.length - 1) + 1;
-        }
-      }
-      if (pageStartCharIndex >= this.visibleChars.length) {
+      range = computePageCharRange({
+        page: n,
+        pageCount: this.state.pageCount,
+        totalVisibleChars: this.totalVisibleChars,
+        pageWidth: this.pageWidth,
+        pageCharRanges: this.pageCharRanges,
+        findBoundary: (binBoundary, leftSearchIndex, rightSearchIndex) =>
+          this.findBinBoundaryVisibleCharIndex(binBoundary, leftSearchIndex, rightSearchIndex),
+      });
+      if (!range) {
         console.log('No visible text anymore.');
         return '';
       }
-      this.pageStartEpubcfies[nZ] = this.rangeToEpubcfi(this.visibleCharToRange(pageStartCharIndex));
-
-      let pageEndCharSearchRangeEnd = this.visibleChars.length - 1;
-      let pageEndCharIndex = this.visibleChars.length - 1;
-      if (n !== this.state.pageCount) {
-        // Reuse the searched boundary if available.
-        if (this.isPageSearched[nZ + 1]) {
-          pageEndCharIndex = this.visibleChars.findIndex((vc) => vc.page === (n + 1)) - 1;
-        } else {
-          pageEndCharIndex = this.findBinBoundaryVisibleCharIndex(pageEndOffset, pageStartCharIndex, pageEndCharSearchRangeEnd);
-        }
-      }
-      for (let i = pageStartCharIndex; i <= pageEndCharIndex; i++) {
-        this.visibleChars[i].page = n;
-      }
+      this.pageStartEpubcfies[nZ] = this.rangeToEpubcfi(this.visibleCharToRange(range[0]));
       this.isPageSearched[nZ] = true;
     }
-    const texts = this.visibleChars.filter((vc) => vc.page === n).map((vc) => vc.char).join('');
+    if (!returnText || !range) {
+      return '';
+    }
+    const texts = sliceVisibleTexts(this.visibleTextIndex, range[0], range[1]);
     const timeEnd = new Date();
     const timeDiff = timeEnd.getTime() - timeStart.getTime();
     console.log(`findTextsInPage spends: ${timeDiff / 1e3}s`);
@@ -1040,121 +1040,133 @@ export class _EPubView extends React.Component<PageProps, State> {
   }
 
   searchTextRanges: Array<Range> = [];
-  visibleTextNodes: Array<Node> = [];
-  visibleChars: Array<VisibleChar> = [];
+  private visibleTextIndex: VisibleTextIndex<Text> = createEmptyVisibleTextIndex<Text>();
+  private isVisibleTextIndexed = false;
+  pageCharRanges: Array<PageCharRange | null> = [];
   isPageSearched: Array<boolean> = [];
-  allTexts = '';
   ePubIframeOffset = 0;
 
+  get visibleTextNodes(): Text[] {
+    return this.visibleTextIndex.visibleTextNodes;
+  }
+
+  get nodeStartOffsets(): number[] {
+    return this.visibleTextIndex.nodeStartOffsets;
+  }
+
+  get totalVisibleChars(): number {
+    return this.visibleTextIndex.totalVisibleChars;
+  }
+
+  get allTexts(): string {
+    return this.visibleTextIndex.allTexts;
+  }
+
+  private resetVisibleTextIndex() {
+    this.visibleTextIndex = createEmptyVisibleTextIndex<Text>();
+    this.isVisibleTextIndexed = false;
+    this.pageCharRanges = [];
+    this.isPageSearched = [];
+    this.ePubIframeOffset = 0;
+  }
+
+  private refreshPageMetrics() {
+    const epubContainer = document.querySelector('.epub-container');
+    this.pageWidth = epubContainer
+      ? (this.props.rtlVerticalLayout ? epubContainer.clientHeight : epubContainer.clientWidth)
+      : 0;
+    this.pagesWidth = this.pageWidth * this.state.pageCount;
+    this.isPageSearched = new Array(this.state.pageCount).fill(false);
+    this.pageCharRanges = new Array(this.state.pageCount).fill(null);
+    if (this.totalVisibleChars > 0) {
+      const rect0 = this.visibleCharToRange(0).getBoundingClientRect();
+      this.ePubIframeOffset = this.props.rtlVerticalLayout ? rect0.y : rect0.x;
+    } else {
+      this.ePubIframeOffset = 0;
+    }
+  }
+
+  ensureVisibleTextsIndexed() {
+    if (!this.isVisibleTextIndexed) {
+      this.findVisibleTexts();
+      return;
+    }
+    if (this.isPageSearched.length !== this.state.pageCount || this.pageWidth <= 0) {
+      this.refreshPageMetrics();
+    }
+  }
+
+  private ensurePageStartEpubcfi(page: number) {
+    if (
+      !this.props.paginated ||
+      !this.rendition ||
+      !this.ePubIframe?.contentDocument?.getElementById('body') ||
+      this.pageStartEpubcfies[page - 1]
+    ) {
+      return;
+    }
+    const contents = this.rendition.getContents() as any;
+    if (!contents || !contents[0]) {
+      return;
+    }
+    this.findTextsInPage(page, false);
+  }
+
   findVisibleTexts() {
-    const cbetaHtmlBody = this.ePubIframe!.contentDocument!.getElementById('body');
+    const cbetaHtmlBody = this.ePubIframe?.contentDocument?.getElementById('body');
     if (!cbetaHtmlBody) {
+      this.resetVisibleTextIndex();
       return;
     }
 
     const textNodesWalker = this.getAllTextNodes(cbetaHtmlBody);
-    this.visibleTextNodes = [];
-    this.visibleChars = [];
-    this.isPageSearched = [];
+    const nodes: Text[] = [];
     let node: Node | null;
 
     while ((node = textNodesWalker.nextNode()) != null) {
-      let node2 = node!;
-      if (['t', 'pc', 'gaijiAnchor'].reduce((prev, curr) => prev && curr !== node2.parentElement?.className, true)) {
+      const className = node.parentElement?.className;
+      if (className !== 't' && className !== 'pc' && className !== 'gaijiAnchor') {
         continue;
       }
 
-      this.visibleTextNodes.push(node);
+      nodes.push(node as Text);
     }
 
-    this.allTexts = this.visibleTextNodes.map((n) => n.textContent).join('');
-
-    // Convert visibleTextNodes to visibleChars.
-    let i = 0;
-    for (let n = 0; n < this.visibleTextNodes.length; n++) {
-      const visibleTextNode = this.visibleTextNodes[n];
-      for (let c = 0; c < (visibleTextNode as any).length; c++) {
-        this.visibleChars.push({ node: visibleTextNode, offset: c, page: 0, char: this.allTexts[i] });
-        i++;
-      }
-    }
-    const epubContainer = document.querySelector('.epub-container')!;
-    this.pageWidth = this.props.rtlVerticalLayout ? epubContainer.clientHeight : epubContainer.clientWidth;
-    this.pagesWidth = this.pageWidth * this.state.pageCount;
-    this.isPageSearched = new Array(this.state.pageCount);
-    for (let i = 0; i < this.isPageSearched.length; i++) {
-      this.isPageSearched[i] = false;
-    }
-    const rect0 = this.visibleCharToRange(0).getBoundingClientRect();
-    this.ePubIframeOffset = this.props.rtlVerticalLayout ? rect0.y : rect0.x;
+    this.visibleTextIndex = buildVisibleTextIndex(nodes);
+    this.refreshPageMetrics();
+    this.isVisibleTextIndexed = true;
   }
 
   findSearchTextRanges(searchText: string) {
     this.searchTextRanges = [];
     this.showedSearchTextIndex = 0;
-
-    // Search all keywords in allTexts and save their start and end indexes in searchTextIndexes;
-    let searchTextIndexes: Array<number> = []
-    let startIndex = 0;
-    let searchTextIndex = 1;
-    do {
-      searchTextIndex = this.allTexts.indexOf(searchText, startIndex);
-      if (searchTextIndex === -1) {
-        break;
-      }
-      startIndex = searchTextIndex + searchText.length;
-      // Save start index of this keyword.
-      searchTextIndexes.push(searchTextIndex);
-      // Save end index of this keyword.
-      searchTextIndexes.push(searchTextIndex + searchText.length);
-    } while (searchTextIndex < this.allTexts.length - 1);
-
-    if (searchTextIndexes.length === 0) {
+    if (!searchText) {
       return;
     }
 
-    // Convert keyword indexes to visibleTextNode and offset.
-    let searchTextNodes: Array<any> = [];
-    let i = 0;
-    searchTextIndex = searchTextIndexes.shift()!;
-    for (let n = 0; n < this.visibleTextNodes.length; n++) {
-      const visibleTextNode = this.visibleTextNodes[n];
-      for (let c = 0; c < (visibleTextNode as any).length; c++) {
-        if (i === searchTextIndex) {
-          searchTextNodes.push({ node: visibleTextNode, offset: c });
-          searchTextIndex = searchTextIndexes.shift() || -1;
-
-          if (searchTextIndex === -1) {
-            break;
-          }
-        }
-        i++;
-      }
-
-      if (searchTextIndex === -1) {
-        break;
-      }
+    this.ensureVisibleTextsIndexed();
+    const allTexts = ensureAllTexts(this.visibleTextIndex);
+    if (!allTexts) {
+      return;
     }
 
-    // Convert visibleTextNode and offset to range.
-    for (let i = 0; i < searchTextNodes.length / 2; i += 1) {
+    let startIndex = 0;
+    let searchTextIndex = -1;
+    while ((searchTextIndex = allTexts.indexOf(searchText, startIndex)) !== -1) {
+      const matchEndIndex = searchTextIndex + searchText.length;
+      const startPos = charIndexToNodeOffset(this.visibleTextIndex, searchTextIndex);
+      const endLastPos = charIndexToNodeOffset(this.visibleTextIndex, matchEndIndex - 1);
       const r = new Range();
-      let start = searchTextNodes[i * 2];
-      let end = searchTextNodes[i * 2 + 1];
-      r.setStart(start.node, start.offset);
-      r.setEnd(end.node, end.offset);
+      r.setStart(startPos.node, startPos.offset);
+      r.setEnd(endLastPos.node, endLastPos.offset + 1);
       this.searchTextRanges.push(r);
+      startIndex = matchEndIndex;
     }
   }
 
   findVisibleCharIndex(node: Node, offset: number) {
-    for (let i = 0; i < this.visibleChars.length; i++) {
-      const visibleChar = this.visibleChars[i];
-      if (visibleChar.node === node && visibleChar.offset === offset) {
-        return i;
-      }
-    }
-    return -1;
+    this.ensureVisibleTextsIndexed();
+    return lookupVisibleCharIndex(this.visibleTextIndex, node as Text, offset);
   }
 
   showedSearchTextIndex = 0;
@@ -1271,10 +1283,7 @@ export class _EPubView extends React.Component<PageProps, State> {
     if (this.state.isSpeechRepeatMode) {
       const repeatStartVisibleCharIndex = this.findVisibleCharIndex(this.speechRepeatStart!.startContainer, this.speechRepeatStart!.startOffset);
       const repeatEndVisibleCharIndex = this.findVisibleCharIndex(this.speechRepeatEnd!.endContainer, this.speechRepeatEnd!.endOffset - 1);
-      texts = '';
-      for (let i = repeatStartVisibleCharIndex; i < repeatEndVisibleCharIndex + 1; i++) {
-        texts += this.visibleChars[i].char;
-      }
+      texts = sliceVisibleTexts(this.visibleTextIndex, repeatStartVisibleCharIndex, repeatEndVisibleCharIndex);
     } else if (this.props.paginated) {
       texts = this.findTextsInPage(this.state.currentPage);
     } else {
