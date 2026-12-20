@@ -12,7 +12,6 @@ export default defineConfig({
       // see https://github.com/remorses/esbuild-plugins/blob/master/node-modules-polyfill/src/polyfills.ts
       // process and buffer are excluded because already managed
       // by node-globals-polyfill
-      fs: 'memfs',
       moment: require.resolve('moment/moment.js'),
       process: require.resolve('rollup-plugin-node-polyfills/polyfills/process-es6'),
       stream: require.resolve('rollup-plugin-node-polyfills/polyfills/stream'),

@@ -106,8 +106,6 @@
     "electron-builder-notarize-pkg-myh": "^1.4.0",
     "epubjs-myh": "^0.3.125",
     "ionicons": "^8.0.0",
-    "memfs": "^3.4.4",
-    "nodepub": "^3.0.8",
     "path-browserify": "^1.0.1",
     "qrcode": "^1.5.0",
     "query-string": "^7.1.1",

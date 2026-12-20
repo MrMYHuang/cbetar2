@@ -6,9 +6,7 @@ import { bookmark, arrowBack, home, search, ellipsisHorizontal, ellipsisVertical
 import * as uuid from 'uuid';
 import queryString from 'query-string';
 import ePub, { Book, Rendition, EVENTS } from 'epubjs-myh';
-import * as nodepub from 'nodepub';
 import { clearTimeout } from 'timers';
-import fs from 'fs';
 
 import './EPubView.css';
 import Globals from '../Globals';
@@ -18,8 +16,8 @@ import { Work } from '../models/Work';
 import { TmpSettings } from '../models/TmpSettings';
 import fetchJuan from '../fetchJuan';
 import { CbetaDbMode, Settings, UiMode } from '../models/Settings';
-import IndexedDbFuncs from '../IndexedDbFuncs';
 import VirtualHtml from '../models/VirtualHtml';
+import { buildVirtualEpub, transformRtlStyles } from '../utils/virtualEpub';
 import swiped from 'swiped-events-myh/src/add';
 
 // Load TW-Kai font in iframe.
@@ -117,10 +115,10 @@ export class _EPubView extends React.Component<PageProps, State> {
   htmlTitle: string;
   book: Book | null;
   rendition: Rendition | null;
-  epub: any;
   displayed: any;
   cfiRange: string;
   speechSynthesisUtterance: SpeechSynthesisUtterance | null;
+  boundKeyListener: (e: KeyboardEvent) => void;
 
   constructor(props: any) {
     super(props);
@@ -193,7 +191,8 @@ export class _EPubView extends React.Component<PageProps, State> {
         console.log(`Play work text to speech part / page: ${hasNextTexts1 ? this.workTextsIndex : this.state.currentPage}`);
       };
     }
-    document.addEventListener("keydown", this.keyListener.bind(this), false);
+    this.boundKeyListener = this.keyListener.bind(this);
+    document.addEventListener("keydown", this.boundKeyListener, false);
     document.onfullscreenchange = () => {
       if (!document.fullscreenElement) {
         this.props.dispatch({
@@ -205,23 +204,20 @@ export class _EPubView extends React.Component<PageProps, State> {
     };
   }
 
-  async loadEpubCoverToMemFs() {
-    let logoArray: Uint8Array;
-    if (this.props.settings.cbetaOfflineDbMode !== CbetaDbMode.OfflineIndexedDb) {
-      logoArray = new Uint8Array(JSON.parse(localStorage.getItem('logo.png') || '[]'));
-      if (logoArray.length === 0) {
-        // Download book logo.
-        const res = await Globals.axiosInstance.get(`${window.location.origin}/${Globals.pwaUrl}/assets/icon/icon.png`, {
-          responseType: 'arraybuffer',
-        });
-        logoArray = new Uint8Array(res.data);
-        let logoStr = JSON.stringify(Array.from(logoArray));
-        localStorage.setItem('logo.png', logoStr);
-      }
+  componentWillUnmount() {
+    document.removeEventListener("keydown", this.boundKeyListener, false);
+    this.ePubIframe?.contentDocument?.removeEventListener("keydown", this.boundKeyListener, false);
+    this.destroyCurrentBook();
+  }
+
+  private destroyCurrentBook() {
+    if (!(this.rendition as any)?.manager || (this.rendition as any)?.manager?.container) {
+      this.book?.destroy();
     } else {
-      logoArray = await IndexedDbFuncs.getFile<Uint8Array>(`/${Globals.cbetar2AssetDir}/icon.png`);
+      (this.rendition as any)?.manager?.stage?.destroy();
     }
-    fs.writeFileSync('logo.png', logoArray);
+    this.book = null;
+    this.rendition = null;
   }
 
   get workJuanId() {
@@ -383,8 +379,6 @@ export class _EPubView extends React.Component<PageProps, State> {
           false,
           this.props.settings.cbetaOfflineDbMode,
         );
-
-        await this.loadEpubCoverToMemFs();
 
         // isLoading shall consider the epub.js loading time, thus disable it here.
         this.setState({ /*isLoading: false, */fetchError: false, workInfo: res.workInfo, htmlStr: res.htmlStr }, () => {
@@ -551,54 +545,21 @@ export class _EPubView extends React.Component<PageProps, State> {
 
   ePubIframe: HTMLIFrameElement | null = null;
   async html2Epub() {
-    //this.destroyBook();
     this.setState({ isLoading: true, loadingMessage: '載入中...' });
     try {
-      (this.rendition as any)?.manager?.stage?.destroy();
-      this.epub = nodepub.document({
-        id: '123-123456789',
-        cover: './logo.png',
-        title: 'Title',
-        series: '',
-        sequence: 1,
-        author: 'Author',
-        fileAs: '',
-        genre: 'genre',
-        tags: '',
-        copyright: '',
-        publisher: '',
-        published: '',
-        language: 'en',
-        description: 'A temp book.',
-        contents: this.state.workInfo.title,
-        source: '',
-        images: ['logo.png'],
-      });
+      this.destroyCurrentBook();
 
       let htmlStrModifiedStyles = this.state.htmlStr!;
       if (this.props.rtlVerticalLayout) {
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/(margin|border)-left/g, '$1-temp');
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/(margin|border)-bottom/g, '$1-left');
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/(margin|border)-right/g, '$1-bottom');
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/(margin|border)-top/g, '$1-right');
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/(margin|border)-temp/g, '$1-top');
-        // The custome tag 'mulu' causes text nodes have abnormal x/y values by getBoundingClientRect.
-        // It causes findTextsInPage abnormal!
-        // Rewrite it to p tag.
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/mulu/g, 'p');
+        htmlStrModifiedStyles = transformRtlStyles(htmlStrModifiedStyles);
       }
-      /* else {
-        htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/margin-top/g, 'margin-left');
-      }*/
 
-      //htmlStrModifiedStyles = htmlStrModifiedStyles.replace(/<span class="lb">[^<]*<\/span>/g, 'ㄇ');
-
-      const htmlStrWithCssJs = htmlStrModifiedStyles + `
-    <script>
-    </script>
-    `;
-
-      this.epub.addSection('', htmlStrWithCssJs, true, false);
+      const bodyStyle = getComputedStyle(document.body);
+      const printTextColor = bodyStyle.getPropertyValue('--print-text-color');
+      const printBackground = bodyStyle.getPropertyValue('--print-background');
+      const textColor = bodyStyle.getPropertyValue('--ion-text-color');
+      const backgroundColor = bodyStyle.getPropertyValue('--ion-background-color');
+      const fontFamily = bodyStyle.getPropertyValue('--ion-font-family');
 
       let rtlVerticalStyles = `
     html {
@@ -607,7 +568,7 @@ export class _EPubView extends React.Component<PageProps, State> {
     }
     `;
 
-      this.epub.addCSS(`    
+      const epubCss = `    
     @page {
       size: A4;
       margin: 0.5in;
@@ -624,8 +585,8 @@ export class _EPubView extends React.Component<PageProps, State> {
 
     @media print {
       body {
-        color: ${getComputedStyle(document.body).getPropertyValue('--print-text-color')} !important;
-        background: ${getComputedStyle(document.body).getPropertyValue('--print-background')} !important;
+        color: ${printTextColor} !important;
+        background: ${printBackground} !important;
         padding: 0 !important;
         width: 100% !important;
         height: 100% !important;
@@ -648,8 +609,8 @@ export class _EPubView extends React.Component<PageProps, State> {
     }
 
     body {
-      color: ${getComputedStyle(document.body).getPropertyValue('--ion-text-color')};
-      background: ${getComputedStyle(document.body).getPropertyValue('--ion-background-color')};
+      color: ${textColor};
+      background: ${backgroundColor};
       /* Disable browser's swipe to forward / backward page navigation. */
       overscroll-behavior-x: none;
     }
@@ -704,14 +665,14 @@ export class _EPubView extends React.Component<PageProps, State> {
 
     .bip-table-cell {
       display: table-cell;
-      border: 1px solid ${getComputedStyle(document.body).getPropertyValue('--ion-text-color')};
+      border: 1px solid ${textColor};
       text-align: center;
     }
   
     ${this.props.rtlVerticalLayout ? rtlVerticalStyles : ''}
 
     .t, p, div {
-      font-family: ${getComputedStyle(document.body).getPropertyValue('--ion-font-family')};
+      font-family: ${fontFamily};
       font-size: ${this.props.fontSize}px;
       line-height: ${this.props.settings.lineSpacing};
     }
@@ -727,12 +688,17 @@ export class _EPubView extends React.Component<PageProps, State> {
     #back, #cbeta-copyright {
       display: ${this.props.showComments ? "block" : "none"};
     }
-    `);
+    `;
 
-      await this.epub.writeEPUB('.', 'temp');
-      let tempEpubBuffer = fs.readFileSync('temp.epub');
-      this.book = ePub(tempEpubBuffer.buffer as any, {
-        openAs: 'binary',
+      const { opfUrl, requestMethod } = buildVirtualEpub({
+        title: this.state.workInfo.title || 'Title',
+        htmlBody: htmlStrModifiedStyles,
+        css: epubCss,
+      });
+      this.book = ePub(opfUrl, {
+        openAs: 'opf',
+        replacements: 'none',
+        requestMethod: requestMethod as any,
       });
 
       const useSrcFromSw = process.env.NODE_ENV === 'production' && this.props.settings.cbetaOfflineDbMode !== CbetaDbMode.Online;
@@ -807,29 +773,32 @@ export class _EPubView extends React.Component<PageProps, State> {
         this.updatePageInfos();
       });
 
+      let resolveRendered: (() => void) | null = null;
+      const renderedPromise = new Promise<void>((resolve) => {
+        resolveRendered = resolve;
+      });
       this.rendition.on(EVENTS.VIEWS.RENDERED, () => {
         //console.log(`EVENTS.VIEWS.RENDERED`);
         this.updateEPubIframe();
+        if (resolveRendered) {
+          resolveRendered();
+          resolveRendered = null;
+        }
       });
-      // Make his.rendition?.book.spine ready.
-      await this.rendition.display();
+      // Make this.rendition?.book.spine ready without rendering a cover iframe.
+      await this.book.opened;
 
       // For !paginated.
       const pagestoSkipCoverToc = 2;
       // Jump to epubcfi or the content pages.
-
       if (this.props.paginated) {
-        await this.moveToEpubcfi(this.epubcfi).then(() => {
-          return this.updatePageInfos();
-        }).then(() => {
-          this.updateEPubIframe();
-          this.findTextsInPage(this.state.currentPage);
-        });
+        await this.moveToEpubcfi(this.epubcfi);
+        await this.updatePageInfos();
+        await renderedPromise;
+        this.findTextsInPage(this.state.currentPage);
       } else {
-        await (this.rendition as any)._display(pagestoSkipCoverToc);
+        await this.rendition.display(pagestoSkipCoverToc);
       }
-
-      this.book?.locations.generate(150);
     } catch (e) {
       throw e;
     } finally {
@@ -847,7 +816,7 @@ export class _EPubView extends React.Component<PageProps, State> {
         console.log('Warning! Redundant call of updateEPubIframe. ePubIframe is initialized before.');
         return;
       }
-      this.ePubIframe.contentDocument?.addEventListener('keydown', this.keyListener.bind(this), false);
+      this.ePubIframe.contentDocument?.addEventListener('keydown', this.boundKeyListener, false);
       const ePubIframeWindow2 = ePubIframeWindow as Window;
       if (isPlatform('android')) {
         ePubIframeWindow.window.oncontextmenu = Globals.disableAndroidChromeCallout;
@@ -1684,6 +1653,7 @@ export class _EPubView extends React.Component<PageProps, State> {
 
           <IonLoading
             cssClass='uiFont'
+            animated={false}
             isOpen={this.state.isLoading}
             onDidDismiss={() => this.setState({ isLoading: false })}
             message={this.state.loadingMessage}
