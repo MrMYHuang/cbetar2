@@ -4,6 +4,7 @@ import { alertCircle, refreshCircle } from 'ionicons/icons';
 import Store from './redux/store';
 import IndexedDbFuncs from './IndexedDbFuncs';
 import IndexedDbZipFuncs from './IndexedDbZipFuncs';
+import { SlidingWindowRateLimiter, isCbetaApiUrl } from './utils/rateLimiter';
 
 const pwaUrl = process.env.PUBLIC_URL || '';
 const bugReportApiUrl = 'https://bug-report.mrmyh.eu.org/bugReportMailer';
@@ -29,39 +30,23 @@ const axiosInstance = axios.create({
   timeout: 10000,
 });
 
-// Rate limit.
-let queue: (() => void)[] = [];
-let active = 0;
+// Rate limit CBETA API requests using a sliding window (5 req / 1000ms).
 const MAX = 5;
 const INTERVAL = 1000;
+const cbetaRateLimiter = new SlidingWindowRateLimiter(MAX, INTERVAL);
 
-setInterval(() => {
-  active = 0;
-  while (queue.length && active < MAX) {
-    active++;
-    const request = queue.shift();
-    request && request();
-  }
-}, INTERVAL);
-
-// Use CBETA API key as bearer token, only for requests to the CBETA API.
-axiosInstance.interceptors.request.use(config => {
+// Use CBETA API key as bearer token and apply rate limiting, only for requests to the CBETA API.
+axiosInstance.interceptors.request.use(async config => {
   const url = config.url ?? '';
-  const isCbetaApiRequest = !/^([a-z][a-z\d+\-.]*:)?\/\//i.test(url) || url.startsWith(cbetaApiUrl);
-  const apiKey = store.getState().settings?.cbetaApiKey;
-  if (isCbetaApiRequest) {
+  if (isCbetaApiUrl(url, cbetaApiUrl)) {
+    const apiKey = store.getState().settings?.cbetaApiKey;
     if (!apiKey) {
       throw new Error('CBETA API Key is empty.');
     }
     config.headers.set('Authorization', `Bearer ${apiKey}`);
+    await cbetaRateLimiter.acquire();
   }
   return config;
-});
-
-axiosInstance.interceptors.request.use(config => {
-  return new Promise(resolve => {
-    queue.push(() => resolve(config));
-  });
 });
 
 function twKaiFontNeedUpgrade() {
@@ -76,20 +61,21 @@ async function loadTwKaiFonts(progressCallback: Function | null = null, win: Win
   }
 
   let finishCount = 0;
-  for (let i = 0; i < twKaiFonts.length; i++) {
-    const fontFace = await loadTwKaiFont(
-      twKaiFonts[i],
-      twKaiFontKeys[i],
-      twKaiFontFiles[i],
-      forceUpdate,
-    );
+  await Promise.all(
+    twKaiFonts.map(async (font, i) => {
+      const fontFace = await loadTwKaiFont(
+        font,
+        twKaiFontKeys[i],
+        twKaiFontFiles[i],
+        forceUpdate,
+      );
 
-    win.document.fonts.add(fontFace);
-    //console.log(`[Main] ${twKaiFontKeys[i]} font loading success!`);
-    finishCount += 1;
-    progressCallback && progressCallback(finishCount / twKaiFonts.length);
-  }
-  return Promise.resolve();
+      win.document.fonts.add(fontFace);
+      //console.log(`[Main] ${twKaiFontKeys[i]} font loading success!`);
+      finishCount += 1;
+      progressCallback && progressCallback(finishCount / twKaiFonts.length);
+    })
+  );
 }
 
 async function loadTwKaiFont(font: string, key: string, fileName: string, forceUpdate: boolean) {
