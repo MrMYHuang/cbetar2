@@ -1,4 +1,7 @@
 # <a id='history'>版本歷史</a>
+* PWA 11.1.3:
+  * [修正] 移除瀏覽器已淘汰的 XSLTProcessor 相依，改以 DOM 解析離線 CBETA XML，解決新版瀏覽器無法開啟的問題。
+
 * PWA 11.1.2:
   * [更新] "取得 CBETA API Key 網址" 至正式版。
 

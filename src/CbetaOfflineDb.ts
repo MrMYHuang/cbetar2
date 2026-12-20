@@ -3,6 +3,7 @@ import Globals from "./Globals";
 import IndexedDbFuncs from "./IndexedDbFuncs";
 import IndexedDbZipFuncs from "./IndexedDbZipFuncs";
 import { CbetaDbMode } from "./models/Settings";
+import { transformBuleiNav, transformTeiXml } from "./CbetaXmlTransform";
 
 async function wait(ms = 1000) {
     return new Promise<void>(ok => {
@@ -66,7 +67,6 @@ interface BookcaseInfos {
 }
 
 const xmlParser = new DOMParser();
-const xsltProcessor = new XSLTProcessor();
 const textDecoder = new TextDecoder();
 let bookcaseInfos: BookcaseInfos = {
     catalogs: {},
@@ -280,12 +280,8 @@ async function fetchAllCatalogsInternal(stylesheetString: string, documentString
     //const catalogTypeIsBulei = subpaths.shift() === 'CBETA';
     try {
         const n = 'CBETA';
-        let navDocBulei: Document;
-        xsltProcessor.importStylesheet(stringToXml(stylesheetString));
-        navDocBulei = xsltProcessor.transformToDocument(stringToXml(documentString));
-        const doc = navDocBulei;
-        const nodesSnapshot = doc.evaluate(`//nav`, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
-        const nodeNav = nodesSnapshot.snapshotItem(0)!;
+        const doc = transformBuleiNav(stringToXml(documentString));
+        const nodeNav = doc.getElementsByTagName('nav')[0]!;
         const children = Array.from({ length: nodeNav.childNodes.length }, (v, i) => {
             const subN = `${n}.${(i + 1).toString().padStart(3, '0')}`;
             return fetchSubcatalogs(nodeNav.childNodes[i], subN)
@@ -346,13 +342,12 @@ export async function fetchJuan(work: string, juan: string, mode: CbetaDbMode) {
         figurePath = `${Globals.localFileProtocolName}://${cbetaBookcaseDir}/CBETA/figures`;
     }
 
-    xsltProcessor.importStylesheet(stringToXml(bookcaseInfos.teiStylesheetString));
-
-    const xhtmlDoc = xsltProcessor.transformToDocument(stringToXml(documentString));
-    const originalRootNode = xhtmlDoc.getRootNode().firstChild!;
+    const xhtmlDoc = transformTeiXml(stringToXml(documentString));
+    const originalRootNode = xhtmlDoc.documentElement;
     const rootNode = await elementTPostprocessing(xhtmlDoc, originalRootNode);
-    xhtmlDoc.getRootNode().removeChild(originalRootNode);
-    xhtmlDoc.getRootNode().appendChild(rootNode!);
+    if (rootNode && rootNode !== originalRootNode) {
+        xhtmlDoc.replaceChild(rootNode, originalRootNode);
+    }
     const result = xhtmlDoc.documentElement.outerHTML;
 
     return {
@@ -366,11 +361,12 @@ async function elementTPostprocessing(doc: Document, node: Node, parent: Node | 
     const c = node;
     if (c.nodeType === Node.ELEMENT_NODE) {
         const c2 = c as Element;
-        if (c2.tagName === 'span') {
+        const tagName = c2.tagName.toLowerCase();
+        if (tagName === 'span') {
             if (c2.getAttribute('class') === 'lb') {
                 lb = c2.getAttribute('l') || '';
                 const id = c2.getAttribute('id') || '';
-                c2.innerHTML = id;
+                c2.textContent = id;
             } else if (c2.getAttribute('class') === 't') {
                 c2.setAttribute('l', lb);
             }
@@ -386,7 +382,7 @@ async function elementTPostprocessing(doc: Document, node: Node, parent: Node | 
                 parent?.removeChild(node);
             }
             return c2;
-        } else if (c2.tagName === 'g') {
+        } else if (tagName === 'g') {
             const gaijiId = c2.getAttribute('ref')?.substring(1) || '';
             if (/^CB/.test(gaijiId)) {
                 const newC2 = doc.createElement('span');
