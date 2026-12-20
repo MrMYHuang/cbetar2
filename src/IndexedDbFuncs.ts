@@ -1,28 +1,23 @@
 const cbetardb = 'cbetardb';
 // Increase this if a new store is added.
-const version = 3;
+const version = 4;
 const dataStore = 'store';
 // Increase this if font store content is changed.
 const twKaiFontVersion = 7;
 const fontStore = 'font';
-const storeNames = [dataStore, fontStore];
+export const juanCacheStore = 'juanCache';
+const storeNames = [dataStore, fontStore, juanCacheStore];
 let dbOpenReq: IDBOpenDBRequest;
 let db: IDBDatabase;
 let dbIsReady = false;
+let openPromise: Promise<void> | null = null;
 
 async function ready() {
   if (dbIsReady) {
     return;
   }
 
-  return new Promise<void>(ok => {
-    const timer = setInterval(() => {
-      if (dbIsReady) {
-        clearInterval(timer);
-        ok();
-      }
-    }, 20);
-  });
+  return open();
 }
 
 async function open() {
@@ -30,8 +25,18 @@ async function open() {
     return;
   }
 
-  return new Promise<void>((ok, fail) => {
-    dbOpenReq = indexedDB.open(cbetardb, version);
+  if (openPromise) {
+    return openPromise;
+  }
+
+  openPromise = new Promise<void>((ok, fail) => {
+    try {
+      dbOpenReq = indexedDB.open(cbetardb, version);
+    } catch (err) {
+      openPromise = null;
+      fail(err);
+      return;
+    }
 
     // Init store in indexedDB if necessary.
     dbOpenReq.onupgradeneeded = async (ev: IDBVersionChangeEvent) => {
@@ -75,9 +80,12 @@ async function open() {
     };
 
     dbOpenReq.onerror = (ev: Event) => {
+      openPromise = null;
       fail('Fail to create IndexedDB.');
     };
   });
+
+  return openPromise;
 }
 
 async function clear() {
@@ -150,7 +158,7 @@ async function getFile<T>(fileName: string, store: string = dataStore): Promise<
 
   return new Promise(function (ok, fail) {
     try {
-      const trans = db.transaction([store], 'readwrite');
+      const trans = db.transaction([store], 'readonly');
       let req = trans.objectStore(store).get(fileName);
       req.onsuccess = async function (_ev) {
         const data = req.result;
@@ -159,6 +167,22 @@ async function getFile<T>(fileName: string, store: string = dataStore): Promise<
         }
         return ok(data as T);
       };
+      req.onerror = (ev: Event) => fail(`File ${fileName} reading failed: ${(ev.target as any).error}`);
+    } catch (err) {
+      fail(err);
+    }
+  });
+}
+
+async function getAllKeys(store: string = dataStore): Promise<IDBValidKey[]> {
+  await ready();
+
+  return new Promise(function (ok, fail) {
+    try {
+      const trans = db.transaction([store], 'readonly');
+      const req = trans.objectStore(store).getAllKeys();
+      req.onsuccess = () => ok(req.result);
+      req.onerror = (ev: Event) => fail(`Get all keys from ${store} failed: ${(ev.target as any).error}`);
     } catch (err) {
       fail(err);
     }
@@ -170,6 +194,7 @@ const IndexedDbFuncs = {
   dataStore,
   twKaiFontVersion,
   fontStore,
+  juanCacheStore,
   open,
   clear,
   clearStore,
@@ -177,6 +202,7 @@ const IndexedDbFuncs = {
   removeFile,
   getFile,
   checkKey,
+  getAllKeys,
 }
 
 export default IndexedDbFuncs;

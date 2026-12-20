@@ -14,7 +14,7 @@ import SearchAlert from '../components/SearchAlert';
 import { Bookmark, BookmarkType } from '../models/Bookmark';
 import { Work } from '../models/Work';
 import { TmpSettings } from '../models/TmpSettings';
-import fetchJuan from '../fetchJuan';
+import fetchJuan, { prefetchJuan } from '../fetchJuan';
 import { CbetaDbMode, Settings, UiMode } from '../models/Settings';
 import VirtualHtml from '../models/VirtualHtml';
 import { buildVirtualEpub, transformRtlStyles } from '../utils/virtualEpub';
@@ -810,10 +810,32 @@ export class _EPubView extends React.Component<PageProps, State> {
       } else {
         await this.rendition.display(pagestoSkipCoverToc);
       }
+
+      this.scheduleNextJuanPrefetch();
     } catch (e) {
       throw e;
     } finally {
       this.setState({ isLoading: false });
+    }
+  }
+
+  private scheduleNextJuanPrefetch() {
+    if (
+      this.ionViewLeave ||
+      this.htmlFile ||
+      this.props.settings.cbetaOfflineDbMode !== CbetaDbMode.Online ||
+      !this.state.workInfo?.juan_list
+    ) {
+      return;
+    }
+    const juanList = this.juanList;
+    const currentIndex = juanList.findIndex(v => v === this.currentJuan);
+    if (currentIndex >= 0 && currentIndex < juanList.length - 1) {
+      prefetchJuan(
+        this.props.match.params.path,
+        String(juanList[currentIndex + 1]),
+        this.props.settings.cbetaOfflineDbMode,
+      );
     }
   }
 

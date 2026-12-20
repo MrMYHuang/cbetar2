@@ -173,7 +173,10 @@ class _AppOrig extends React.Component<AppOrigProps, State> {
     }
 
     let updateCbetaBookcaseProcessingAssets = Promise.resolve();
-    if (this.props.settings.cbetaBookcaseProcessingAssetsVersion < Globals.cbetaBookcaseProcessingAssetsVersion) {
+    if (
+      this.props.settings.cbetaOfflineDbMode !== CbetaDbMode.Online &&
+      this.props.settings.cbetaBookcaseProcessingAssetsVersion < Globals.cbetaBookcaseProcessingAssetsVersion
+    ) {
       updateCbetaBookcaseProcessingAssets = Globals.downloadCbetaBookcaseAssets().then(async () => {
         this.props.dispatch({
           type: "SET_KEY_VAL",
