@@ -1,7 +1,6 @@
 import Constants from "./Constants";
 import Globals from "./Globals";
 import IndexedDbFuncs from "./IndexedDbFuncs";
-import IndexedDbZipFuncs from "./IndexedDbZipFuncs";
 import { CbetaDbMode } from "./models/Settings";
 import { transformBuleiNav, transformTeiXml } from "./CbetaXmlTransform";
 
@@ -84,6 +83,7 @@ function stringToXml(str: string) {
 }
 
 async function getFileAsStringFromIndexedDB(file: string) {
+    const { default: IndexedDbZipFuncs } = await import("./IndexedDbZipFuncs");
     return textDecoder.decode((await IndexedDbZipFuncs.getZippedFile(file)) as Uint8Array);
 }
 

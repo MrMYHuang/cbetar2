@@ -18,8 +18,6 @@ import queryString from 'query-string';
 import { bookmark, settings, library, book } from 'ionicons/icons';
 import * as semver from 'semver';
 
-import CatalogPage from './pages/CatalogPage';
-import WorkPage from './pages/WorkPage';
 import EPubViewPage from './pages/EPubViewPage';
 
 /* Core CSS required for Ionic components to work properly */
@@ -41,20 +39,23 @@ import '@ionic/react/css/display.css';
 /* Theme variables */
 import './theme/variables.css';
 import { RouteAdapter } from './RouterCompat';
-import SettingsPage from './pages/SettingsPage';
-import BookmarkPage from './pages/BookmarkPage';
-import SearchPage from './pages/SearchPage';
 import Globals from './Globals';
-import DictionaryPage from './pages/DictionaryPage';
-import FullTextSearchPage from './pages/FullTextSearchPage';
 import ShareTextModal from './components/ShareTextModal';
-import WordDictionaryPage from './pages/WordDictionaryPage';
 import DownloadModal from './components/DownloadModal';
 import { TmpSettings } from './models/TmpSettings';
 import { CbetaDbMode, Settings, UiMode } from './models/Settings';
 import CbetaOfflineDb from './CbetaOfflineDb';
 import IndexedDbFuncs from './IndexedDbFuncs';
-import CatalogDesktopPage from './pages/CatalogDesktopPage';
+
+const CatalogPage = React.lazy(() => import('./pages/CatalogPage'));
+const WorkPage = React.lazy(() => import('./pages/WorkPage'));
+const SettingsPage = React.lazy(() => import('./pages/SettingsPage'));
+const BookmarkPage = React.lazy(() => import('./pages/BookmarkPage'));
+const SearchPage = React.lazy(() => import('./pages/SearchPage'));
+const DictionaryPage = React.lazy(() => import('./pages/DictionaryPage'));
+const FullTextSearchPage = React.lazy(() => import('./pages/FullTextSearchPage'));
+const WordDictionaryPage = React.lazy(() => import('./pages/WordDictionaryPage'));
+const CatalogDesktopPage = React.lazy(() => import('./pages/CatalogDesktopPage'));
 
 const electronBackendApi: any = (window as any).electronBackendApi;
 /*

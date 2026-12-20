@@ -77,6 +77,78 @@ export default defineConfig({
     outDir: 'build',
     sourcemap: true,
     rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('commonjsHelpers')) {
+            return 'vendor-react';
+          }
+          if (
+            normalized.includes('/epub.js/src/') ||
+            normalized.includes('/epub.js/libs/')
+          ) {
+            return 'vendor-epub';
+          }
+          if (normalized.includes('rollup-plugin-node-polyfills')) {
+            return 'vendor-react';
+          }
+          if (!normalized.includes('/node_modules/')) {
+            return undefined;
+          }
+          const idx = normalized.lastIndexOf('/node_modules/');
+          const rest = normalized.slice(idx + '/node_modules/'.length);
+          const parts = rest.split('/');
+          const pkg = parts[0].startsWith('@') && parts.length >= 2
+            ? `${parts[0]}/${parts[1]}`
+            : parts[0];
+
+          if (
+            pkg === 'react' ||
+            pkg === 'react-dom' ||
+            pkg === 'react-router' ||
+            pkg === 'react-router-dom' ||
+            pkg === 'react-redux' ||
+            pkg === '@reduxjs/toolkit' ||
+            pkg === 'scheduler' ||
+            pkg === '@babel/runtime' ||
+            pkg === 'hoist-non-react-statics' ||
+            pkg === 'react-is' ||
+            pkg === 'prop-types' ||
+            pkg === 'object-assign' ||
+            pkg === 'loose-envify' ||
+            pkg === '@remix-run/router' ||
+            pkg === 'redux' ||
+            pkg === 'redux-thunk' ||
+            pkg === 'immer' ||
+            pkg === 'use-sync-external-store'
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            pkg.startsWith('@ionic/') ||
+            pkg === 'ionicons' ||
+            pkg.startsWith('@stencil/')
+          ) {
+            return 'vendor-ionic';
+          }
+          if (
+            pkg.startsWith('@mui/') ||
+            pkg.startsWith('@emotion/')
+          ) {
+            return 'vendor-mui';
+          }
+          if (
+            pkg === 'epubjs-myh' ||
+            pkg === 'epub.js' ||
+            pkg === 'jszip' ||
+            pkg.startsWith('@xmldom/') ||
+            pkg === 'marks-pane'
+          ) {
+            return 'vendor-epub';
+          }
+          return undefined;
+        },
+      },
       plugins: [
         rollupNodePolyFill() as any,
       ]

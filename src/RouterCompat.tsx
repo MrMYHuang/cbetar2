@@ -49,5 +49,9 @@ export function RouteAdapter({ component: C, params }: {
 
   const match = { params: { tab: url.split('/')[1], ...routeParams, ...params }, url, path: url, isExact: true };
 
-  return <C history={history} location={location} match={match} />;
+  return (
+    <React.Suspense fallback={null}>
+      <C history={history} location={location} match={match} />
+    </React.Suspense>
+  );
 }

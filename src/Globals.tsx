@@ -3,7 +3,6 @@ import { isPlatform, IonLabel, IonIcon, IonButton } from '@ionic/react';
 import { alertCircle, refreshCircle } from 'ionicons/icons';
 import Store from './redux/store';
 import IndexedDbFuncs from './IndexedDbFuncs';
-import IndexedDbZipFuncs from './IndexedDbZipFuncs';
 import { SlidingWindowRateLimiter, isCbetaApiUrl } from './utils/rateLimiter';
 
 const pwaUrl = process.env.PUBLIC_URL || '';
@@ -127,6 +126,7 @@ async function downloadCbetaBookcaseAssets() {
   const res = await axiosInstance.get(`${window.location.origin}/${pwaUrl}/assets.zip`, {
     responseType: 'blob',
   });
+  const { default: IndexedDbZipFuncs } = await import('./IndexedDbZipFuncs');
   await IndexedDbZipFuncs.extractZipToZips(res.data);
 }
 
